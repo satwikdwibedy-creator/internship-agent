@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+  <html>
+  <head>
+    <title>Internship Agent</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+        min-height: 100vh;
+    background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    color: #e8eaf0;
+        padding: 40px 20px;
+    max-width: 760px;
+    margin: 0 auto;
+}
+
+  h1 {
+        font-size: 2.4rem;
+    background: linear-gradient(90deg, #6c8cff, #b06cff, #ff6cab);
+          -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    margin-bottom: 24px;
+}
+
+  input, textarea {
+        width: 100%;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 10px;
+    padding: 12px 14px;
+    color: #e8eaf0;
+        font-size: 0.95rem;
+    margin-bottom: 12px;
+    transition: border-color .2s, box-shadow .2s;
+}
+  input:focus, textarea:focus {
+        outline: none;
+    border-color: #6c8cff;
+    box-shadow: 0 0 0 3px rgba(108,140,255,0.25);
+  }
+  textarea { min-height: 140px; resize: vertical; }
+  ::placeholder { color: #8b90a5; }
+
+  button {
+        width: 100%;
+    padding: 14px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #fff;
+        background: linear-gradient(90deg, #6c8cff, #b06cff);
+              border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: transform .15s, box-shadow .15s;
+}
+  button:hover {
+        transform: translateY(-2px);
+    box-shadow: 0 8px 24px rgba(108,140,255,0.4);
+}
+
+  #status { margin: 16px 0; color: #9aa0b0; }
+
+  .card {
+        background: rgba(255,255,255,0.06);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 14px;
+    padding: 18px;
+    margin: 14px 0;
+    animation: rise .4s ease both;
+    transition: transform .15s, border-color .15s;
+}
+  .card:hover { transform: translateY(-3px); border-color: #6c8cff; }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+
+  .card a { color: #6c8cff; font-weight: 600; text-decoration: none; }
+  .card small { color: #9aa0b0; }
+  .card p { margin: 8px 0; font-size: 0.92rem; }
+  </style>
+    </head>
+<body>
+      <h1>Internship Agent</h1>
+
+      <input type="password" id="apiKey" placeholder="Anthropic API key">
+      <textarea id="resume" placeholder="Paste resume text"></textarea>
+      <input type="text" id="prefs" placeholder="Roles + location, e.g. SDE intern, Bangalore/Remote">
+      <button id="run">Find My Internships</button>
+
+      <div id="status"></div>
+  <div id="results"></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+
+async function askClaude(key, prompt, useSearch) {
+  const body = {
+    model: "claude-sonnet-4-5",
+          max_tokens: 8192,
+          messages: [{ role: "user", content: prompt }]
+  };
+  if (useSearch) {
+    body.tools = [{ type: "web_search_20250305", name: "web_search", max_uses: 8 }];
+  }
+
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": key,
+          "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+        body: JSON.stringify(body)
+    });
+      if (!r.ok) throw new Error("API error " + r.status + ": " + await r.text());
+  const data = await r.json();
+  console.log("stop_reason:", data.stop_reason);
+  return data.content.filter(b => b.type === "text").map(b => b.text).join("");
+}
+
+function extractJson(text) {
+  const cleaned = text.replace(/```json|```/g, "");
+      const start = cleaned.search(/[{\[]/);
+  const end = Math.max(cleaned.lastIndexOf("}"), cleaned.lastIndexOf("]"));
+  return JSON.parse(cleaned.slice(start, end + 1));
+}
+
+$("run").onclick = async () => {
+  const key = $("apiKey").value.trim();
+  const resume = $("resume").value.trim();
+  if (!key || resume.length < 100) {
+    $("status").textContent = "Need your key and a full resume pasted in.";
+    return;
+}
+  try {
+    $("status").textContent = "Step 1/2: reading your resume...";
+    const profileText = await askClaude(key,
+`Extract a candidate profile from this resume. Return ONLY JSON, no other text:
+{"name":"","education":"","grad_year":"","skills":[],"projects":[],"strengths":[],"level":"e.g. 2nd-year B.Tech"}
+
+RESUME:
+` + resume, false);
+    const profile = extractJson(profileText);
+    $("status").textContent = "Profile built for " + profile.name + " — " + profile.skills.length + " skills found.";
+
+    $("status").textContent = "Step 2/2: searching live listings (takes ~30-60s)...";
+    const listingsText = await askClaude(key,
+`You are an internship-matching agent. Using web search, find 8-12 REAL internship listings that are CURRENTLY OPEN (today: ${new Date().toDateString()}). Search Internshala, Unstop, LinkedIn Jobs, Indeed, and company career pages.
+
+CANDIDATE PROFILE:
+${JSON.stringify(profile)}
+
+PREFERENCES: ${$("prefs").value}
+
+For each listing, honestly estimate shortlist probability (0-100) based on how well the profile matches the requirements. Include safe bets AND stretch roles.
+
+Return ONLY a JSON array sorted by score descending:
+[{"title":"","company":"","location":"","stipend":"","score":85,"why_match":"2-3 reasons tied to the resume","gaps":"what's missing","tip":"one tailoring tip","url":"direct link"}]
+
+Rules: only listings you actually found via search; real URLs only, never invented.`, true);
+
+    console.log("RAW REPLY:", listingsText);
+    const listings = extractJson(listingsText);
+    render(listings);
+    $("status").textContent = "Found " + listings.length + " matches. Scores are estimates, not guarantees.";
+
+                                     } catch (e) {
+    $("status").textContent = e.message;
+      }
+};
+
+function render(listings) {
+    $("results").innerHTML = "";
+  for (const l of listings) {
+        const d = document.createElement("div");
+    d.className = "card";
+    d.style.animationDelay = (listings.indexOf(l) * 0.08) + "s";
+    const color = l.score >= 70 ? "#4ade80" : l.score >= 45 ? "#facc15" : "#f87171";
+    d.innerHTML = `
+            <b>${l.title}</b> — ${l.company}
+            <span style="float:right;color:${color};font-weight:bold">${l.score}% shortlist</span><br>
+            <small>${l.location} · ${l.stipend || "stipend not listed"}</small>
+        <p><b>Why you match:</b> ${l.why_match}</p>
+        <p><b>Gaps:</b> ${l.gaps}</p>
+        <p><b>Tip:</b> ${l.tip}</p>
+        <a href="${l.url}" target="_blank">Apply →</a>`;
+    $("results").appendChild(d);
+                                    }
+}
+  </script>
+    </body>
+    </html>
